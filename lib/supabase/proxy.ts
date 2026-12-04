@@ -21,6 +21,12 @@ export async function updateSupabaseSession(request: NextRequest) {
     },
   });
 
-  await supabase.auth.getClaims();
+  const started = Date.now();
+
+await supabase.auth.getClaims();
+
+console.info(
+  `[PERF] proxy getClaims: ${Date.now() - started} ms`
+);
   return response;
 }

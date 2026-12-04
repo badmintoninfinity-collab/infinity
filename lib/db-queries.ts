@@ -37,33 +37,136 @@ export async function loadHomeData(supabase: SupabaseClient) {
   };
 }
 
-export async function loadSessionView(supabase: SupabaseClient): Promise<SessionView> {
+
+export async function loadSessionView(
+  supabase: SupabaseClient
+): Promise<SessionView> {
+  const totalStarted = Date.now();
+
+  // 1. Ambil sesi aktif
+  const sessionStarted = Date.now();
+
   const { data: sessionData, error: sessionError } = await supabase
     .from("club_sessions")
     .select("*")
     .eq("status", "active")
     .maybeSingle();
+
+  console.info(
+    `[PERF] session active query: ${Date.now() - sessionStarted} ms`
+  );
+
   if (sessionError || !sessionData) {
-    return { session: null, players: [], participants: [], waitingList: [], matches: [], matchPlayers: [] };
+    console.info(
+      `[PERF] loadSessionView TOTAL: ${Date.now() - totalStarted} ms`
+    );
+
+    return {
+      session: null,
+      players: [],
+      participants: [],
+      waitingList: [],
+      matches: [],
+      matchPlayers: [],
+    };
   }
 
   const session = sessionData as ClubSession;
-  const [participantResult, profilesResult, matchesResult, waitingListResult] = await Promise.all([
-    supabase.from("session_participants").select("*").eq("session_id", session.id),
-    supabase.from("profiles").select("id,display_name").eq("approval_status", "approved"),
-    supabase.from("matches").select("*").eq("session_id", session.id).order("started_at", { ascending: false }),
-    supabase.from("session_waitlist").select("*").eq("session_id", session.id).order("queued_at", { ascending: true }).order("player_id", { ascending: true }),
+
+  // Helper untuk mengukur setiap query
+  async function timedQuery<T>(
+    name: string,
+    query: PromiseLike<T>
+  ): Promise<T> {
+    const started = Date.now();
+    const result = await query;
+
+    console.info(
+      `[PERF] ${name}: ${Date.now() - started} ms`
+    );
+
+    return result;
+  }
+
+  // 2. Empat query dijalankan secara paralel
+  const parallelStarted = Date.now();
+
+  const [
+    participantResult,
+    profilesResult,
+    matchesResult,
+    waitingListResult,
+  ] = await Promise.all([
+    timedQuery(
+      "participants query",
+      supabase
+        .from("session_participants")
+        .select("*")
+        .eq("session_id", session.id)
+    ),
+
+    timedQuery(
+      "profiles query",
+      supabase
+        .from("profiles")
+        .select("id,display_name")
+        .eq("approval_status", "approved")
+    ),
+
+    timedQuery(
+      "matches query",
+      supabase
+        .from("matches")
+        .select("*")
+        .eq("session_id", session.id)
+        .order("started_at", { ascending: false })
+    ),
+
+    timedQuery(
+      "waiting list query",
+      supabase
+        .from("session_waitlist")
+        .select("*")
+        .eq("session_id", session.id)
+        .order("queued_at", { ascending: true })
+        .order("player_id", { ascending: true })
+    ),
   ]);
+
+  console.info(
+    `[PERF] four parallel queries TOTAL: ${Date.now() - parallelStarted} ms`
+  );
+
+  // 3. Ambil pemain pertandingan
   const matches = (matchesResult.data ?? []) as MatchRecord[];
   const matchIds = matches.map((match) => match.id);
+
   let matchPlayers: MatchPlayer[] = [];
+
   if (matchIds.length) {
-    const { data } = await supabase.from("match_players").select("*").in("match_id", matchIds);
-    matchPlayers = (data ?? []) as MatchPlayer[];
+    const matchPlayersResult = await timedQuery(
+      "match_players query",
+      supabase
+        .from("match_players")
+        .select("*")
+        .in("match_id", matchIds)
+    );
+
+    matchPlayers = (
+      matchPlayersResult.data ?? []
+    ) as MatchPlayer[];
   }
+
+  console.info(
+    `[PERF] loadSessionView TOTAL: ${Date.now() - totalStarted} ms`
+  );
+
   return {
     session,
-    players: (profilesResult.data ?? []) as Pick<Profile, "id" | "display_name">[],
+    players: (profilesResult.data ?? []) as Pick<
+      Profile,
+      "id" | "display_name"
+    >[],
     participants: (participantResult.data ?? []) as SessionParticipant[],
     waitingList: (waitingListResult.data ?? []) as SessionWaitlistEntry[],
     matches,
@@ -71,8 +174,10 @@ export async function loadSessionView(supabase: SupabaseClient): Promise<Session
   };
 }
 
-export async function buildLeaderboard(supabase: SupabaseClient): Promise<PlayerLeaderboardRow[]> {
-  const data = await loadHomeData(supabase);
+
+type HomeData = Awaited<ReturnType<typeof loadHomeData>>;
+
+export function buildLeaderboard(data: HomeData): PlayerLeaderboardRow[] {
   const checkedInSessions = new Map<string, Set<string>>();
   data.participants.forEach((participant: { session_id: string; player_id: string }) => {
     if (!checkedInSessions.has(participant.player_id)) checkedInSessions.set(participant.player_id, new Set());
